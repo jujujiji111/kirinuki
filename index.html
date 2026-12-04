@@ -439,11 +439,14 @@ details[open] summary { margin-bottom: 10px; }
           return out;
         };
         let m = null, lastErr = null;
-        for (let attempt = 0; attempt < 3 && !m; attempt++) {
+        for (let attempt = 0; attempt < 4 && !m; attempt++) {
           try { m = await run(curSize); lastErr = null; }
           catch (e) {
             lastErr = e;
-            if (S.ep === 'webgpu') { await switchToCpu(e); }
+            const msg = String(e && e.message ? e.message : e);
+            const mm = /Expected:\s*(\d+)/.exec(msg);
+            if (/invalid dimensions/i.test(msg) && mm && +mm[1] !== curSize) { curSize = +mm[1]; S.forcedSize = curSize; }   // the model has a fixed input size
+            else if (S.ep === 'webgpu') { await switchToCpu(e); }
             else if (curSize !== 1024) { curSize = 1024; }
             else break;
           }
@@ -485,6 +488,7 @@ details[open] summary { margin-bottom: 10px; }
       const cv = $('tryCv'); cv.width = p.W; cv.height = p.H; cv.getContext('2d').drawImage(eng.cut, 0, 0);
       $('tryBox').hidden = false; S.lastCut = eng.cut;
       say($('modelMsg'), '1コマの切り抜きに ' + ((performance.now() - t0) / 1000).toFixed(1) + ' 秒かかりました(' + (S.ep === 'webgpu' ? 'GPUで処理' : 'CPUで処理') + ')。この速さで全コマを処理すると、およそ ' + fmtT(((performance.now() - t0) / 1000) * Math.ceil(p.n / p.step)) + ' かかります。' +
+        (S.forcedSize ? '\nこのモデルは入力が ' + S.forcedSize + '×' + S.forcedSize + ' 固定のため、「精度」の設定に関わらず ' + S.forcedSize + ' で処理します。' : '') +
         (S.ep !== 'webgpu' && S.gpuReason ? '\nGPUを使えなかった理由: ' + S.gpuReason : '') +
         (S.ceilInfo === 0 ? '\n(モデルの書き換え対象が見つかりませんでした)' : ''), 'ok');
     } catch (e) {
