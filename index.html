@@ -141,6 +141,15 @@ details[open] summary { margin-bottom: 10px; }
     </div>
 
     <div class="row">
+      <div class="lab">処理のしかた</div>
+      <div class="chips">
+        <label class="chip"><input type="radio" name="dev" value="auto" checked><span>自動(GPU優先)</span></label>
+        <label class="chip"><input type="radio" name="dev" value="cpu"><span>CPUのみ</span></label>
+      </div>
+      <p class="hint">GPUで処理中にタブが落ちるときは「CPUのみ」を試してください。CPUは遅くなります。</p>
+    </div>
+
+    <div class="row">
       <div class="lab">ちらつき防止</div>
       <div class="chips">
         <label class="chip"><input type="radio" name="flick" value="1" checked><span>入れる</span></label>
@@ -295,6 +304,10 @@ details[open] summary { margin-bottom: 10px; }
     el.textContent = '出力 ' + p.W + '×' + p.H + ' ・ ' + (p.n / p.fps).toFixed(1) + '秒 ・ ' + p.n + 'コマ ・ AIを使う回数 約' + Math.ceil(p.n / p.step) + '回';
   }
   document.querySelectorAll('#settings input').forEach((i) => i.addEventListener('input', updateEst));
+  document.querySelectorAll('input[name="dev"]').forEach((i) => i.addEventListener('change', () => {
+    const cpu = val('dev') === 'cpu';
+    if (S.noGpu !== cpu) { S.noGpu = cpu; S.gpuReason = cpu ? '「CPUのみ」を選びました' : ''; S.session = null; }
+  }));
   $('setStart').addEventListener('click', () => { $('tStart').value = $('src').currentTime.toFixed(2); updateEst(); });
   $('setEnd').addEventListener('click', () => { $('tEnd').value = $('src').currentTime.toFixed(2); updateEst(); });
   $('modelFile').addEventListener('change', async (ev) => {
@@ -321,10 +334,10 @@ details[open] summary { margin-bottom: 10px; }
         const total = +r.headers.get('content-length') || 0;
         const reader = r.body.getReader(); const parts = []; let got = 0;
         for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.length; onProg(got, total); }
-        const buf = await new Blob(parts).arrayBuffer();
-        if (buf.byteLength < 1048576) throw new Error('ファイルが小さすぎます');
-        try { const c = await caches.open(CACHE_NAME); await c.put(CACHE_KEY, new Response(buf)); } catch (e) {}
-        return buf;
+        const blob = new Blob(parts); parts.length = 0;
+        if (blob.size < 1048576) throw new Error('ファイルが小さすぎます');
+        try { const c = await caches.open(CACHE_NAME); await c.put(CACHE_KEY, new Response(blob)); } catch (e) {}
+        return await blob.arrayBuffer();
       } catch (e) { lastErr = e; }
     }
     throw lastErr || new Error('ダウンロードできませんでした');
@@ -377,6 +390,8 @@ details[open] summary { margin-bottom: 10px; }
     }
     setCeil(view, 1);
     S.ceilInfo = S.ceilPos ? S.ceilPos.length : 0;
+    // free the raw model bytes (AI keeps its own copy); reloaded from the browser cache only if needed again
+    if (!S.userModel) S.modelBuf = null;
     if (!S.session) throw err || new Error('AIを準備できませんでした');
     say($('modelMsg'), 'AIの準備ができました(' + (S.ep === 'webgpu' ? 'GPUで処理' : 'CPUで処理。GPUより遅くなります') + ')。' +
       (S.ep !== 'webgpu' && S.gpuReason ? '\nGPUを使えなかった理由: ' + S.gpuReason : '') +
@@ -406,6 +421,7 @@ details[open] summary { margin-bottom: 10px; }
     const cx = cut.getContext('2d'); cx.imageSmoothingQuality = 'high';
     const MEAN = [0.485, 0.456, 0.406];
     let curSize = size;
+    const inpBuf = {};
 
     const eng = { fc, cut, mc, W, H, size,
       async grab(i) {
@@ -423,7 +439,7 @@ details[open] summary { margin-bottom: 10px; }
           ix.drawImage(fc, 0, 0, sz, sz);
           const px = ix.getImageData(0, 0, sz, sz).data, n = sz * sz;
           let mxv = 1; for (let i = 0; i < px.length; i += 4) { if (px[i] > mxv) mxv = px[i]; if (px[i + 1] > mxv) mxv = px[i + 1]; if (px[i + 2] > mxv) mxv = px[i + 2]; }
-          const inp = new Float32Array(3 * n);
+          const inp = inpBuf[sz] || (inpBuf[sz] = new Float32Array(3 * n));
           for (let i = 0; i < n; i++) {
             inp[i] = px[i * 4] / mxv - MEAN[0];
             inp[n + i] = px[i * 4 + 1] / mxv - MEAN[1];
