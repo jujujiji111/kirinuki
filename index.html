@@ -121,13 +121,12 @@ details[open] summary { margin-bottom: 10px; }
     </div>
 
     <div class="row">
-      <div class="lab">精度</div>
+      <div class="lab">AIモデル</div>
       <div class="chips">
-        <label class="chip"><input type="radio" name="size" value="512"><span>速い(512)</span></label>
-        <label class="chip"><input type="radio" name="size" value="768"><span>ふつう(768)</span></label>
-        <label class="chip"><input type="radio" name="size" value="1024" checked><span>きれい(1024)</span></label>
+        <label class="chip"><input type="radio" name="model" value="light"><span>軽量(約4MB・スマホ向け)</span></label>
+        <label class="chip"><input type="radio" name="model" value="high" checked><span>高精度(約170MB・パソコン向け)</span></label>
       </div>
-      <p class="hint">AIに渡す画像の大きさです。大きいほど輪郭がきれいですが、遅くなります。</p>
+      <p class="hint">軽量は、スマホでも動きますが、輪郭が粗くなります(髪の毛先などが欠けやすい)。高精度はアニメ向けで、きれいですが、メモリを多く使うため、スマホでは動かないことがあります。</p>
     </div>
 
     <div class="row">
@@ -253,7 +252,11 @@ details[open] summary { margin-bottom: 10px; }
     S.url = URL.createObjectURL(f); S.name = f.name.replace(/\.[^.]+$/, '') || 'video';
     resetResult(); say($('loadMsg'), '読み込み中…');
     $('src').src = S.url;
-    worker.onerror = () => say($('loadMsg'), 'この動画は読み込めませんでした。mp4(H.264)かwebmでお試しください。', 'err');
+    worker.onerror = () => {
+      const er = worker.error;
+      say($('loadMsg'), 'この動画は読み込めませんでした。mp4(H.264)かwebmでお試しください。\n詳細: ' + (f.type || '形式不明') + ' ・ ' + (f.size / 1048576).toFixed(1) + 'MB' +
+        (er ? ' ・ エラー' + er.code + (er.message ? ' (' + er.message + ')' : '') : ''), 'err');
+    };
     worker.onloadedmetadata = async () => {
       S.dur = worker.duration; S.vw = worker.videoWidth; S.vh = worker.videoHeight;
       if (!isFinite(S.dur) || !S.vw) { say($('loadMsg'), '動画の情報を読み取れませんでした。', 'err'); return; }
@@ -294,7 +297,7 @@ details[open] summary { margin-bottom: 10px; }
     const start = Math.max(0, +$('tStart').value || 0);
     const end = Math.min(S.dur, +$('tEnd').value || S.dur);
     const scale = Math.min(1, +val('out') / Math.max(S.vw, S.vh));
-    return { fps, start, end, bg: val('bg'), size: +val('size'), step: +val('step'), flick: val('flick') === '1',
+    return { fps, start, end, bg: val('bg'), size: modelCfg().size, step: +val('step'), flick: val('flick') === '1',
       W: even(S.vw * scale), H: even(S.vh * scale), n: Math.floor((end - start) * fps) };
   }
   function updateEst() {
@@ -317,17 +320,32 @@ details[open] summary { margin-bottom: 10px; }
   });
 
   /* ---------- model ---------- */
-  const MODEL_URLS = [
-    'https://huggingface.co/martintomov/comfy/resolve/main/rembg/isnet-anime.onnx',
-    'https://huggingface.co/Peter-Young/workerflux/resolve/main/models/rembg/isnet-anime.onnx',
-    'https://huggingface.co/fofr/comfyui/resolve/main/rembg/isnet-anime.onnx'
-  ];
-  const CACHE_NAME = 'cutout-models-v1', CACHE_KEY = '/__model/isnet-anime.onnx';
+  const MODELS = {
+    high: { key: 'isnet-anime', mb: 170, size: 1024, mean: [0.485, 0.456, 0.406], std: [1, 1, 1], urls: [
+      'https://huggingface.co/martintomov/comfy/resolve/main/rembg/isnet-anime.onnx',
+      'https://huggingface.co/Peter-Young/workerflux/resolve/main/models/rembg/isnet-anime.onnx',
+      'https://huggingface.co/fofr/comfyui/resolve/main/rembg/isnet-anime.onnx'
+    ] },
+    light: { key: 'u2netp', mb: 4, size: 320, mean: [0.485, 0.456, 0.406], std: [0.229, 0.224, 0.225], urls: [
+      'https://huggingface.co/edgetools/u2netp/resolve/main/u2netp.onnx',
+      'https://huggingface.co/martintomov/comfy/resolve/main/rembg/u2netp.onnx',
+      'https://huggingface.co/fofr/comfyui/resolve/main/rembg/u2netp.onnx',
+      'https://huggingface.co/Peter-Young/workerflux/resolve/main/models/rembg/u2netp.onnx'
+    ] }
+  };
+  function modelCfg() { return MODELS[document.querySelector('input[name="model"]:checked').value]; }
+  const CACHE_NAME = 'cutout-models-v1';
+  const isPhone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+  if (isPhone) document.querySelector('input[name="model"][value="light"]').checked = true;
+  document.querySelectorAll('input[name="model"]').forEach((i) => i.addEventListener('change', () => {
+    S.session = null; S.modelBuf = null; S.ceilPos = null; S.forcedSize = 0; updateEst();
+  }));
 
   async function fetchModel(onProg) {
-    try { const c = await caches.open(CACHE_NAME); const hit = await c.match(CACHE_KEY); if (hit) { onProg(-1, 0); return await hit.arrayBuffer(); } } catch (e) {}
+    const cfg = modelCfg(), ckey = '/__model/' + cfg.key + '.onnx';
+    try { const c = await caches.open(CACHE_NAME); const hit = await c.match(ckey); if (hit) { onProg(-1, 0); return await hit.arrayBuffer(); } } catch (e) {}
     let lastErr = null;
-    for (const url of MODEL_URLS) {
+    for (const url of cfg.urls) {
       try {
         const r = await fetch(url);
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -335,8 +353,9 @@ details[open] summary { margin-bottom: 10px; }
         const reader = r.body.getReader(); const parts = []; let got = 0;
         for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); got += value.length; onProg(got, total); }
         const blob = new Blob(parts); parts.length = 0;
-        if (blob.size < 1048576) throw new Error('ファイルが小さすぎます');
-        try { const c = await caches.open(CACHE_NAME); await c.put(CACHE_KEY, new Response(blob)); } catch (e) {}
+        if (blob.size < 1000000 && cfg.mb > 10) throw new Error('ファイルが小さすぎます');
+        if (blob.size < 100000) throw new Error('ファイルが小さすぎます');
+        try { const c = await caches.open(CACHE_NAME); await c.put(ckey, new Response(blob)); } catch (e) {}
         return await blob.arrayBuffer();
       } catch (e) { lastErr = e; }
     }
@@ -368,7 +387,7 @@ details[open] summary { margin-bottom: 10px; }
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
     let buf = S.userModel || S.modelBuf;
     if (!buf) {
-      say($('modelMsg'), 'AIモデルをダウンロードしています…(初回のみ。約170MB)');
+      say($('modelMsg'), 'AIモデルをダウンロードしています…(初回のみ。約' + modelCfg().mb + 'MB)');
       buf = await fetchModel((got, total) => {
         if (got < 0) say($('modelMsg'), '保存済みのAIモデルを読み込んでいます…');
         else say($('modelMsg'), 'AIモデルをダウンロード中… ' + (got / 1048576).toFixed(0) + (total ? ' / ' + (total / 1048576).toFixed(0) : '') + ' MB');
@@ -419,7 +438,7 @@ details[open] summary { margin-bottom: 10px; }
     for (let i = 0; i < size * size; i++) { mImg.data[i * 4] = mImg.data[i * 4 + 1] = mImg.data[i * 4 + 2] = 255; }
     const cut = document.createElement('canvas'); cut.width = W; cut.height = H;
     const cx = cut.getContext('2d'); cx.imageSmoothingQuality = 'high';
-    const MEAN = [0.485, 0.456, 0.406];
+    const MEAN = modelCfg().mean, STD = modelCfg().std;
     let curSize = size;
     const inpBuf = {};
 
@@ -441,9 +460,9 @@ details[open] summary { margin-bottom: 10px; }
           let mxv = 1; for (let i = 0; i < px.length; i += 4) { if (px[i] > mxv) mxv = px[i]; if (px[i + 1] > mxv) mxv = px[i + 1]; if (px[i + 2] > mxv) mxv = px[i + 2]; }
           const inp = inpBuf[sz] || (inpBuf[sz] = new Float32Array(3 * n));
           for (let i = 0; i < n; i++) {
-            inp[i] = px[i * 4] / mxv - MEAN[0];
-            inp[n + i] = px[i * 4 + 1] / mxv - MEAN[1];
-            inp[2 * n + i] = px[i * 4 + 2] / mxv - MEAN[2];
+            inp[i] = (px[i * 4] / mxv - MEAN[0]) / STD[0];
+            inp[n + i] = (px[i * 4 + 1] / mxv - MEAN[1]) / STD[1];
+            inp[2 * n + i] = (px[i * 4 + 2] / mxv - MEAN[2]) / STD[2];
           }
           const feeds = {}; feeds[sess.inputNames[0]] = new ort.Tensor('float32', inp, [1, 3, sz, sz]);
           const res = await sess.run(feeds);
