@@ -335,7 +335,7 @@ details[open] summary { margin-bottom: 10px; }
     if (!window.ort) throw new Error('AIの実行ライブラリがありません');
     ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
     ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
-    let buf = S.userModel;
+    let buf = S.userModel || S.modelBuf;
     if (!buf) {
       say($('modelMsg'), 'AIモデルをダウンロードしています…(初回のみ。約170MB)');
       buf = await fetchModel((got, total) => {
@@ -343,16 +343,25 @@ details[open] summary { margin-bottom: 10px; }
         else say($('modelMsg'), 'AIモデルをダウンロード中… ' + (got / 1048576).toFixed(0) + (total ? ' / ' + (total / 1048576).toFixed(0) : '') + ' MB');
       });
     }
+    S.modelBuf = buf;
     say($('modelMsg'), 'AIを準備しています…');
-    const eps = navigator.gpu ? [['webgpu'], ['wasm']] : [['wasm']];
+    const eps = navigator.gpu && !S.noGpu ? [['webgpu'], ['wasm']] : [['wasm']];
     let err = null;
     for (const ep of eps) {
-      try { S.session = await ort.InferenceSession.create(buf, { executionProviders: ep, graphOptimizationLevel: 'all' }); S.ep = ep[0]; break; }
+      try { S.session = await ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: ep, graphOptimizationLevel: 'all' }); S.ep = ep[0]; break; }
       catch (e) { err = e; }
     }
     if (!S.session) throw err || new Error('AIを準備できませんでした');
     say($('modelMsg'), 'AIの準備ができました(' + (S.ep === 'webgpu' ? 'GPUで処理' : 'CPUで処理。GPUより遅くなります') + ')。', 'ok');
     return S.session;
+  }
+  // GPU mode cannot run this model on some browsers: rebuild the session on the CPU
+  async function switchToCpu() {
+    S.noGpu = true;
+    try { if (S.session && S.session.release) await S.session.release(); } catch (e) {}
+    S.session = null;
+    say($('modelMsg'), 'GPUでは動かなかったので、CPUに切り替えています。CPUは遅いので、時間がかかります…');
+    return ensureSession();
   }
 
   /* ---------- per-frame engine ---------- */
@@ -379,8 +388,8 @@ details[open] summary { margin-bottom: 10px; }
         fx.drawImage(worker, 0, 0, W, H);
       },
       async infer() {
-        const sess = await ensureSession();
         const run = async (sz) => {
+          const sess = await ensureSession();
           if (ic.width !== sz) { ic.width = ic.height = sz; }
           ix.drawImage(fc, 0, 0, sz, sz);
           const px = ix.getImageData(0, 0, sz, sz).data, n = sz * sz;
@@ -400,9 +409,17 @@ details[open] summary { margin-bottom: 10px; }
           for (let i = 0; i < n; i++) out[i] = (data[i] - lo) / span;
           return out;
         };
-        let m;
-        try { m = await run(curSize); }
-        catch (e) { if (curSize !== 1024) { curSize = 1024; m = await run(1024); } else throw e; }
+        let m = null, lastErr = null;
+        for (let attempt = 0; attempt < 3 && !m; attempt++) {
+          try { m = await run(curSize); lastErr = null; }
+          catch (e) {
+            lastErr = e;
+            if (S.ep === 'webgpu') { await switchToCpu(); }
+            else if (curSize !== 1024) { curSize = 1024; }
+            else break;
+          }
+        }
+        if (!m) throw lastErr;
         return { m, sz: Math.sqrt(m.length) | 0 };
       },
       // composite: mask -> cutout canvas (transparent) ; mask given at sz x sz
